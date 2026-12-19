@@ -7,6 +7,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -42,11 +43,18 @@ jobs:
           ls $SDK/build-tools
 
       - name: Compilar APK
-        run: buildozer -v android debug
+        run: buildozer -v android debug 2>&1 | tee build.log
 
       - name: Verificar FFmpeg dentro do APK
         run: |
           unzip -l bin/*.apk | grep libffmpeg.so
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
