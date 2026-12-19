@@ -43,6 +43,7 @@ jobs:
           ls $SDK/build-tools
 
       - name: Compilar APK
+        shell: bash
         run: buildozer -v android debug 2>&1 | tee build.log
 
       - name: Verificar FFmpeg dentro do APK
