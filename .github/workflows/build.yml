@@ -1,0 +1,44 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Dependências do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip openjdk-17-jdk autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+          pip install --upgrade pip buildozer cython==0.29.36 virtualenv
+
+      - name: Baixar FFmpeg estático (arm64)
+        run: |
+          mkdir -p libs/arm64-v8a /tmp/ff
+          curl -L -o /tmp/ff/ffmpeg.tar.xz \
+            https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz
+          tar -xJf /tmp/ff/ffmpeg.tar.xz -C /tmp/ff
+          cp /tmp/ff/ffmpeg-master-latest-linuxarm64-gpl/bin/ffmpeg libs/arm64-v8a/libffmpeg.so
+          chmod +x libs/arm64-v8a/libffmpeg.so
+          file libs/arm64-v8a/libffmpeg.so
+
+      - name: Compilar APK
+        run: buildozer -v android debug
+
+      - name: Verificar FFmpeg dentro do APK
+        run: |
+          unzip -l bin/*.apk | grep libffmpeg.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YouTubeDownloader-apk
+          path: bin/*.apk

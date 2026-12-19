@@ -1,0 +1,264 @@
+from kivy.app import App
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.label import Label
+from kivy.uix.textinput import TextInput
+from kivy.uix.button import Button
+from kivy.uix.spinner import Spinner
+from kivy.uix.progressbar import ProgressBar
+from kivy.uix.scrollview import ScrollView
+from kivy.clock import Clock
+from kivy.utils import platform
+
+import threading
+import os
+import stat
+import subprocess
+import yt_dlp
+
+
+def find_ffmpeg():
+    """Localiza o binário do FFmpeg (empacotado como libffmpeg.so no Android)."""
+    if platform == 'android':
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            libdir = PythonActivity.mActivity.getApplicationInfo().nativeLibraryDir
+            path = os.path.join(libdir, 'libffmpeg.so')
+            if os.path.exists(path):
+                return path
+        except Exception:
+            pass
+        return None
+    import shutil
+    return shutil.which('ffmpeg')
+
+
+class MainLayout(BoxLayout):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.orientation = 'vertical'
+        self.padding = 12
+        self.spacing = 10
+        self.is_downloading = False
+        self.ffmpeg = find_ffmpeg()
+
+        # Título
+        self.add_widget(Label(
+            text='[b]YouTube Downloader[/b]', markup=True,
+            font_size='22sp', size_hint_y=None, height=40,
+        ))
+
+        # Campo URL
+        self.url_input = TextInput(
+            hint_text='Cole a URL do vídeo ou playlist',
+            multiline=False, size_hint_y=None, height=52,
+        )
+        self.add_widget(self.url_input)
+
+        # Seletor de formato
+        self.format_spinner = Spinner(
+            text='Melhor qualidade (vídeo)',
+            values=[
+                'Melhor qualidade (vídeo)',
+                'Vídeo 720p',
+                'Vídeo 480p',
+                'Áudio (M4A)',
+                'Áudio (MP3)',
+            ],
+            size_hint_y=None, height=52,
+        )
+        self.add_widget(self.format_spinner)
+
+        # Botão
+        self.download_btn = Button(
+            text='⬇  Baixar', size_hint_y=None, height=56,
+            background_color=(0.2, 0.55, 1, 1),
+        )
+        self.download_btn.bind(on_release=self.start_download)
+        self.add_widget(self.download_btn)
+
+        # Progresso
+        self.progress = ProgressBar(max=100, size_hint_y=None, height=24)
+        self.add_widget(self.progress)
+
+        # Status
+        self.status = Label(text='Pronto.', size_hint_y=None, height=30)
+        self.add_widget(self.status)
+
+        # Log
+        scroll = ScrollView()
+        self.log_label = Label(
+            text='', size_hint_y=None, halign='left', valign='top',
+        )
+        self.log_label.bind(
+            width=lambda *x: setattr(
+                self.log_label, 'text_size', (self.log_label.width, None)
+            ),
+            texture_size=lambda *x: setattr(
+                self.log_label, 'height', self.log_label.texture_size[1]
+            ),
+        )
+        scroll.add_widget(self.log_label)
+        self.add_widget(scroll)
+        self.log(self._ffmpeg_info())
+
+    # ---------- utilidades ----------
+    def _ffmpeg_info(self):
+        if not self.ffmpeg:
+            return '⚠ FFmpeg não encontrado (modo sem mesclagem)'
+        try:
+            out = subprocess.run([self.ffmpeg, '-version'], capture_output=True,
+                                 text=True, timeout=10).stdout.splitlines()[0]
+            return '✓ ' + out
+        except Exception as e:
+            return f'⚠ FFmpeg encontrado mas não executa: {e}'
+
+    def get_output_dir(self):
+        if platform == 'android':
+            try:
+                from android.storage import primary_external_storage_path
+                base = primary_external_storage_path()
+                path = os.path.join(base, 'Download', 'YouTubeDownloader')
+                os.makedirs(path, exist_ok=True)
+                return path
+            except Exception:
+                return App.get_running_app().user_data_dir
+        path = os.path.join(os.path.expanduser('~'), 'Downloads', 'YouTubeDownloader')
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def log(self, msg):
+        Clock.schedule_once(lambda dt: self._append_log(msg))
+
+    def _append_log(self, msg):
+        cur = self.log_label.text
+        self.log_label.text = (cur + '\n' + msg) if cur else msg
+
+    def set_status(self, text):
+        Clock.schedule_once(lambda dt: setattr(self.status, 'text', text))
+
+    def set_progress(self, value):
+        Clock.schedule_once(lambda dt: setattr(self.progress, 'value', value))
+
+    # ---------- download ----------
+    def start_download(self, *args):
+        if self.is_downloading:
+            return
+        url = self.url_input.text.strip()
+        if not url:
+            self.set_status('⚠ Insira uma URL')
+            return
+
+        self.is_downloading = True
+        self.download_btn.disabled = True
+        self.progress.value = 0
+        self.log_label.text = ''
+        self.set_status('Iniciando...')
+
+        threading.Thread(
+            target=self._download_worker, args=(url,), daemon=True
+        ).start()
+
+    def _build_opts(self):
+        fmt = self.format_spinner.text
+        outdir = self.get_output_dir()
+
+        opts = {
+            'outtmpl': os.path.join(outdir, '%(title)s.%(ext)s'),
+            'progress_hooks': [self._progress_hook],
+            'quiet': True,
+            'no_warnings': True,
+            'noplaylist': False,
+        }
+
+        # Com FFmpeg dá para mesclar vídeo e áudio de melhor qualidade.
+        if self.ffmpeg:
+            opts['ffmpeg_location'] = self.ffmpeg
+            opts['merge_output_format'] = 'mp4'
+            if fmt == 'Melhor qualidade (vídeo)':
+                opts['format'] = 'bestvideo+bestaudio/best'
+            elif fmt == 'Vídeo 720p':
+                opts['format'] = 'bestvideo[height<=720]+bestaudio/best[height<=720]/best'
+            elif fmt == 'Vídeo 480p':
+                opts['format'] = 'bestvideo[height<=480]+bestaudio/best[height<=480]/best'
+            elif fmt == 'Áudio (M4A)':
+                opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
+                opts['postprocessors'] = [{
+                    'key': 'FFmpegExtractAudio', 'preferredcodec': 'm4a'}]
+            elif fmt == 'Áudio (MP3)':
+                opts['format'] = 'bestaudio/best'
+                opts['postprocessors'] = [{
+                    'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3',
+                    'preferredquality': '192'}]
+        else:
+            # Sem FFmpeg: só formatos que já vêm prontos.
+            if fmt == 'Melhor qualidade (vídeo)':
+                opts['format'] = 'best[ext=mp4]/best'
+            elif fmt == 'Vídeo 720p':
+                opts['format'] = 'best[height<=720][ext=mp4]/best[height<=720]/best'
+            elif fmt == 'Vídeo 480p':
+                opts['format'] = 'best[height<=480][ext=mp4]/best[height<=480]/best'
+            else:
+                opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
+
+        return opts
+
+    def _progress_hook(self, d):
+        if d['status'] == 'downloading':
+            total = d.get('total_bytes') or d.get('total_bytes_estimate')
+            done = d.get('downloaded_bytes', 0)
+            if total:
+                pct = (done / total) * 100
+                self.set_progress(pct)
+                self.set_status(f'Baixando... {pct:.1f}%')
+            else:
+                mb = done / (1024 * 1024)
+                self.set_status(f'Baixando... {mb:.1f} MB')
+        elif d['status'] == 'finished':
+            self.set_progress(100)
+            self.set_status('Finalizando...')
+
+    def _download_worker(self, url):
+        try:
+            opts = self._build_opts()
+            self.log(f'▶ URL: {url}')
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                self.log(f'🎬 {info.get("title", "Desconhecido")}')
+                ydl.download([url])
+            Clock.schedule_once(lambda dt: self._on_success())
+        except Exception as e:
+            Clock.schedule_once(lambda dt: self._on_error(str(e)))
+
+    def _on_success(self):
+        self.is_downloading = False
+        self.download_btn.disabled = False
+        self.progress.value = 100
+        self.status.text = '✓ Concluído!'
+        self.log('✓ Download finalizado.')
+        self.log(f'📁 {self.get_output_dir()}')
+
+    def _on_error(self, error):
+        self.is_downloading = False
+        self.download_btn.disabled = False
+        self.status.text = '✗ Erro'
+        self.log(f'✗ Erro: {error}')
+
+
+class YouTubeDownloaderApp(App):
+    def build(self):
+        self.title = 'YouTube Downloader'
+        if platform == 'android':
+            try:
+                from android.permissions import request_permissions, Permission
+                request_permissions([
+                    Permission.WRITE_EXTERNAL_STORAGE,
+                    Permission.READ_EXTERNAL_STORAGE,
+                ])
+            except Exception:
+                pass
+        return MainLayout()
+
+
+if __name__ == '__main__':
+    YouTubeDownloaderApp().run()
