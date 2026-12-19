@@ -31,6 +31,16 @@ jobs:
           chmod +x libs/arm64-v8a/libffmpeg.so
           file libs/arm64-v8a/libffmpeg.so
 
+      - name: Preparar SDK Android (build-tools estável)
+        run: |
+          # 1ª passada só baixa o SDK; o Buildozer tenta um build-tools rc inexistente
+          buildozer -v android debug || true
+          SDK=$HOME/.buildozer/android/platform/android-sdk
+          yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK --licenses >/dev/null 2>&1 || true
+          yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-33" || \
+          yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-33"
+          ls $SDK/build-tools
+
       - name: Compilar APK
         run: buildozer -v android debug
 
