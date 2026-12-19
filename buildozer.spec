@@ -5,7 +5,7 @@ package.domain = com.nattec
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
 version = 1.0
-requirements = python3,kivy==2.3.0,yt-dlp,certifi,openssl,pyjnius,android
+requirements = python3==3.11.5,hostpython3==3.11.5,kivy==2.3.0,yt-dlp,certifi,openssl,pyjnius,android
 orientation = portrait
 fullscreen = 0
 
@@ -18,6 +18,8 @@ android.accept_sdk_license = True
 android.allow_backup = True
 # FFmpeg estático (renomeado libffmpeg.so) executado a partir de nativeLibraryDir
 android.add_libs_arm64_v8a = libs/arm64-v8a/libffmpeg.so
+
+p4a.branch = v2024.01.21
 
 [buildozer]
 log_level = 2
