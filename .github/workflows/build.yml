@@ -35,16 +35,21 @@ jobs:
             zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
           pip install --upgrade pip buildozer cython==0.29.36 virtualenv
 
-      - name: Baixar FFmpeg estático (ARM 32 bits)
+      - name: Cache do FFmpeg Android
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: libs/armeabi-v7a/libffmpeg.so
+          key: ffmpeg-android-v7a-n6.1.1-${{ hashFiles('scripts/build_ffmpeg.sh') }}
+
+      - name: Compilar FFmpeg (NDK, ARM 32 bits)
+        if: steps.ffcache.outputs.cache-hit != 'true'
+        run: bash scripts/build_ffmpeg.sh
+
+      - name: Conferir FFmpeg
         run: |
-          mkdir -p libs/armeabi-v7a /tmp/ff
-          curl -fL --retry 3 -o /tmp/ff/ffmpeg.tar.xz \
-            https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-armhf-static.tar.xz
-          tar -xJf /tmp/ff/ffmpeg.tar.xz -C /tmp/ff
-          cp /tmp/ff/ffmpeg-*-armhf-static/ffmpeg libs/armeabi-v7a/libffmpeg.so
-          chmod +x libs/armeabi-v7a/libffmpeg.so
-          file libs/armeabi-v7a/libffmpeg.so | tee /tmp/ff/info.txt
-          grep -q "ARM" /tmp/ff/info.txt && grep -q "32-bit" /tmp/ff/info.txt
+          file libs/armeabi-v7a/libffmpeg.so
+          file libs/armeabi-v7a/libffmpeg.so | grep -q "32-bit"
 
       - name: Preparar SDK Android (build-tools estável)
         run: |

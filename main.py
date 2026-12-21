@@ -11,7 +11,9 @@ from kivy.utils import platform
 
 import threading
 import os
-import stat
+import sys
+import faulthandler
+import traceback
 import subprocess
 import yt_dlp
 
@@ -33,6 +35,43 @@ def find_ffmpeg():
     return shutil.which('ffmpeg')
 
 
+def test_ffmpeg(path):
+    """Executa 'ffmpeg -version'. Retorna (ok, texto)."""
+    try:
+        r = subprocess.run([path, '-version'], capture_output=True,
+                           text=True, timeout=20)
+        out = (r.stdout or r.stderr or '').strip().splitlines()
+        if r.returncode == 0 and out:
+            return True, out[0]
+        return False, (f'código {r.returncode} (negativo = sinal); '
+                       f'stdout={(r.stdout or "")[:100]!r}; '
+                       f'stderr={(r.stderr or "")[:200]!r}')
+    except Exception as e:
+        return False, repr(e)
+
+
+class YDLLogger:
+    """Encaminha as mensagens do yt-dlp para o log do app."""
+    def __init__(self, cb):
+        self.cb = cb
+
+    def debug(self, m):
+        if m.startswith('[debug]'):
+            return
+        if m.startswith('[download]') and '%' in m:
+            return
+        self.cb(m)
+
+    def info(self, m):
+        pass
+
+    def warning(self, m):
+        self.cb('⚠ ' + m)
+
+    def error(self, m):
+        self.cb('✗ ' + m)
+
+
 class MainLayout(BoxLayout):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -40,7 +79,18 @@ class MainLayout(BoxLayout):
         self.padding = 12
         self.spacing = 10
         self.is_downloading = False
-        self.ffmpeg = find_ffmpeg()
+        self._init_logging()
+        self.ffmpeg = None
+        path = find_ffmpeg()
+        if not path:
+            self.ffmpeg_msg = '⚠ FFmpeg não encontrado (modo sem mesclagem)'
+        else:
+            ok, msg = test_ffmpeg(path)
+            if ok:
+                self.ffmpeg = path
+                self.ffmpeg_msg = '✓ ' + msg
+            else:
+                self.ffmpeg_msg = '⚠ FFmpeg não executa: ' + msg
 
         # Título
         self.add_widget(Label(
@@ -100,34 +150,99 @@ class MainLayout(BoxLayout):
         )
         scroll.add_widget(self.log_label)
         self.add_widget(scroll)
+        for line in self._prev:
+            self.log(line)
         self.log(self._ffmpeg_info())
+        self.log(f'📁 Salvando em: {self.get_output_dir()}')
 
     # ---------- utilidades ----------
     def _ffmpeg_info(self):
-        if not self.ffmpeg:
-            return '⚠ FFmpeg não encontrado (modo sem mesclagem)'
+        return self.ffmpeg_msg
+
+    def _init_logging(self):
+        base = App.get_running_app().user_data_dir
+        os.makedirs(base, exist_ok=True)
+        self.log_path = os.path.join(base, 'app.log')
+        self.crash_path = os.path.join(base, 'crash.log')
+        self._prev = []
         try:
-            out = subprocess.run([self.ffmpeg, '-version'], capture_output=True,
-                                 text=True, timeout=10).stdout.splitlines()[0]
-            return '✓ ' + out
-        except Exception as e:
-            return f'⚠ FFmpeg encontrado mas não executa: {e}'
+            if os.path.exists(self.log_path):
+                lines = open(self.log_path, encoding='utf-8',
+                             errors='replace').read().splitlines()
+                if lines and not lines[-1].startswith('--- fim normal'):
+                    self._prev += ['⚠ Sessão anterior terminou de forma inesperada. Últimas linhas:']
+                    self._prev += lines[-12:]
+            if os.path.exists(self.crash_path):
+                c = open(self.crash_path, encoding='utf-8',
+                         errors='replace').read().strip()
+                if c:
+                    self._prev += ['⚠ crash.log:', c[-800:]]
+        except Exception:
+            pass
+        try:
+            open(self.log_path, 'w', encoding='utf-8').write('--- sessão iniciada ---\n')
+            self._crash_file = open(self.crash_path, 'w')
+            faulthandler.enable(file=self._crash_file, all_threads=True)
+        except Exception:
+            pass
+
+        def _thread_hook(args):
+            self.log('✗ Exceção em thread: ' + ''.join(
+                traceback.format_exception(args.exc_type, args.exc_value,
+                                           args.exc_traceback))[-600:])
+        threading.excepthook = _thread_hook
+
+    def log_clean_exit(self):
+        try:
+            with open(self.log_path, 'a', encoding='utf-8') as f:
+                f.write('--- fim normal ---\n')
+        except Exception:
+            pass
 
     def get_output_dir(self):
+        if getattr(self, '_outdir', None):
+            return self._outdir
+        cands = []
         if platform == 'android':
             try:
                 from android.storage import primary_external_storage_path
-                base = primary_external_storage_path()
-                path = os.path.join(base, 'Download', 'YouTubeDownloader')
+                cands.append(os.path.join(primary_external_storage_path(),
+                                          'Download', 'YouTubeDownloader'))
+            except Exception:
+                pass
+            try:
+                from jnius import autoclass
+                act = autoclass('org.kivy.android.PythonActivity').mActivity
+                d = act.getExternalFilesDir(None)
+                if d is not None:
+                    cands.append(os.path.join(d.getAbsolutePath(), 'Download'))
+            except Exception:
+                pass
+            cands.append(os.path.join(App.get_running_app().user_data_dir, 'Download'))
+        else:
+            cands.append(os.path.join(os.path.expanduser('~'), 'Downloads',
+                                      'YouTubeDownloader'))
+        for path in cands:
+            try:
                 os.makedirs(path, exist_ok=True)
+                t = os.path.join(path, '.w')
+                open(t, 'w').close()
+                os.remove(t)
+                self._outdir = path
                 return path
             except Exception:
-                return App.get_running_app().user_data_dir
-        path = os.path.join(os.path.expanduser('~'), 'Downloads', 'YouTubeDownloader')
-        os.makedirs(path, exist_ok=True)
-        return path
+                continue
+        self._outdir = App.get_running_app().user_data_dir
+        return self._outdir
 
     def log(self, msg):
+        try:
+            with open(self.log_path, 'a', encoding='utf-8') as f:
+                f.write(msg + '\n')
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception:
+            pass
         Clock.schedule_once(lambda dt: self._append_log(msg))
 
     def _append_log(self, msg):
@@ -166,8 +281,8 @@ class MainLayout(BoxLayout):
         opts = {
             'outtmpl': os.path.join(outdir, '%(title)s.%(ext)s'),
             'progress_hooks': [self._progress_hook],
-            'quiet': True,
-            'no_warnings': True,
+            'logger': YDLLogger(self.log),
+            'no_warnings': False,
             'noplaylist': False,
         }
 
@@ -227,8 +342,10 @@ class MainLayout(BoxLayout):
                 self.log(f'🎬 {info.get("title", "Desconhecido")}')
                 ydl.download([url])
             Clock.schedule_once(lambda dt: self._on_success())
-        except Exception as e:
-            Clock.schedule_once(lambda dt: self._on_error(str(e)))
+        except BaseException as e:
+            tb = traceback.format_exc()[-500:]
+            self.log(tb)
+            Clock.schedule_once(lambda dt, m=str(e): self._on_error(m))
 
     def _on_success(self):
         self.is_downloading = False
@@ -258,6 +375,18 @@ class YouTubeDownloaderApp(App):
             except Exception:
                 pass
         return MainLayout()
+
+    def on_pause(self):
+        return True
+
+    def on_resume(self):
+        pass
+
+    def on_stop(self):
+        try:
+            self.root.log_clean_exit()
+        except Exception:
+            pass
 
 
 if __name__ == '__main__':
