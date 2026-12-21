@@ -17,7 +17,7 @@ android.archs = armeabi-v7a
 android.accept_sdk_license = True
 android.allow_backup = True
 # FFmpeg estático (renomeado libffmpeg.so) executado a partir de nativeLibraryDir
-android.add_libs_armeabi_v7a = libs/armeabi-v7a/libffmpeg.so
+android.add_libs_armeabi_v7a = libs/armeabi-v7a/*.so
 
 p4a.branch = v2024.01.21
 

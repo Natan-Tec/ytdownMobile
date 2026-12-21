@@ -20,6 +20,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Fixar versões do yt-dlp e yt-dlp-ejs
+        run: |
+          python - <<'PY'
+          import json, re, urllib.request
+          d = json.load(urllib.request.urlopen('https://pypi.org/pypi/yt-dlp/json'))['info']
+          yt = d['version']
+          ejs = next(r for r in d['requires_dist'] if r.startswith('yt-dlp-ejs') and 'default' in r)
+          ejs = re.search(r'==\s*([\w.]+)', ejs).group(1)
+          print('yt-dlp', yt, 'yt-dlp-ejs', ejs)
+          s = open('buildozer.spec').read()
+          s = s.replace(',yt-dlp,', f',yt-dlp=={yt},yt-dlp-ejs=={ejs},')
+          open('buildozer.spec', 'w').write(s)
+          PY
+          grep -n "^requirements" buildozer.spec
+
       - uses: actions/cache@v4
         with:
           path: |
@@ -46,10 +61,22 @@ jobs:
         if: steps.ffcache.outputs.cache-hit != 'true'
         run: bash scripts/build_ffmpeg.sh
 
+      - name: Cache do QuickJS Android
+        id: qjscache
+        uses: actions/cache@v4
+        with:
+          path: libs/armeabi-v7a/libqjs.so
+          key: qjs-android-v7a-v0.18.0-${{ hashFiles('scripts/build_qjs.sh') }}
+
+      - name: Compilar QuickJS-NG (NDK, ARM 32 bits)
+        if: steps.qjscache.outputs.cache-hit != 'true'
+        run: bash scripts/build_qjs.sh
+
       - name: Conferir FFmpeg
         run: |
           file libs/armeabi-v7a/libffmpeg.so
           file libs/armeabi-v7a/libffmpeg.so | grep -q "32-bit"
+          file libs/armeabi-v7a/libqjs.so | grep -q "32-bit"
 
       - name: Preparar SDK Android (build-tools estável)
         run: |
@@ -67,7 +94,7 @@ jobs:
 
       - name: Verificar FFmpeg dentro do APK
         run: |
-          unzip -l bin/*.apk | grep libffmpeg.so
+          unzip -l bin/*.apk | grep -E 'libffmpeg.so|libqjs.so'
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -18,21 +18,41 @@ import subprocess
 import yt_dlp
 
 
-def find_ffmpeg():
-    """Localiza o binário do FFmpeg (empacotado como libffmpeg.so no Android)."""
+def find_native(libname, which_name):
+    """Localiza um executável empacotado como lib nativa (Android) ou no PATH."""
     if platform == 'android':
         try:
             from jnius import autoclass
             PythonActivity = autoclass('org.kivy.android.PythonActivity')
             libdir = PythonActivity.mActivity.getApplicationInfo().nativeLibraryDir
-            path = os.path.join(libdir, 'libffmpeg.so')
+            path = os.path.join(libdir, libname)
             if os.path.exists(path):
                 return path
         except Exception:
             pass
         return None
     import shutil
-    return shutil.which('ffmpeg')
+    return shutil.which(which_name)
+
+
+def find_ffmpeg():
+    return find_native('libffmpeg.so', 'ffmpeg')
+
+
+def find_qjs():
+    return find_native('libqjs.so', 'qjs')
+
+
+def test_qjs(path):
+    """qjs --help sai com código 1; basta imprimir a versão."""
+    try:
+        r = subprocess.run([path, '--help'], capture_output=True, text=True, timeout=20)
+        out = ((r.stdout or '') + (r.stderr or '')).strip().splitlines()
+        if out and 'QuickJS' in out[0]:
+            return True, out[0]
+        return False, f'código {r.returncode}; saída={out[:1]!r}'
+    except Exception as e:
+        return False, repr(e)
 
 
 def test_ffmpeg(path):
@@ -80,6 +100,17 @@ class MainLayout(BoxLayout):
         self.spacing = 10
         self.is_downloading = False
         self._init_logging()
+        self.qjs = None
+        qpath = find_qjs()
+        if not qpath:
+            self.qjs_msg = '⚠ QuickJS não encontrado'
+        else:
+            ok, msg = test_qjs(qpath)
+            if ok:
+                self.qjs = qpath
+                self.qjs_msg = '✓ ' + msg
+            else:
+                self.qjs_msg = '⚠ QuickJS não executa: ' + msg
         self.ffmpeg = None
         path = find_ffmpeg()
         if not path:
@@ -107,9 +138,10 @@ class MainLayout(BoxLayout):
 
         # Seletor de formato
         self.format_spinner = Spinner(
-            text='Melhor qualidade (vídeo)',
+            text='Vídeo 1080p',
             values=[
-                'Melhor qualidade (vídeo)',
+                'Vídeo 1080p',
+                'Melhor qualidade (até 4K)',
                 'Vídeo 720p',
                 'Vídeo 480p',
                 'Áudio (M4A)',
@@ -153,6 +185,7 @@ class MainLayout(BoxLayout):
         for line in self._prev:
             self.log(line)
         self.log(self._ffmpeg_info())
+        self.log(self.qjs_msg)
         self.log(f'📁 Salvando em: {self.get_output_dir()}')
 
     # ---------- utilidades ----------
@@ -274,7 +307,7 @@ class MainLayout(BoxLayout):
             target=self._download_worker, args=(url,), daemon=True
         ).start()
 
-    def _build_opts(self):
+    def _build_opts(self, client=None):
         fmt = self.format_spinner.text
         outdir = self.get_output_dir()
 
@@ -284,18 +317,34 @@ class MainLayout(BoxLayout):
             'logger': YDLLogger(self.log),
             'no_warnings': False,
             'noplaylist': False,
+            'retries': 10,
+            'fragment_retries': 10,
+            'extractor_retries': 3,
+            'socket_timeout': 30,
+            'http_chunk_size': 10 * 1024 * 1024,
+            'continuedl': True,
         }
+        # Interpretador de JavaScript exigido pelo YouTube (desafios n/sig)
+        if self.qjs:
+            opts['js_runtimes'] = {'quickjs': {'path': self.qjs}}
+        if client:
+            opts['extractor_args'] = {'youtube': {'player_client': client}}
 
-        # Com FFmpeg dá para mesclar vídeo e áudio de melhor qualidade.
+        def vid(h):
+            return (f'bestvideo[height<={h}][vcodec^=avc1]+bestaudio[ext=m4a]/'
+                    f'bestvideo[height<={h}]+bestaudio/best[height<={h}]/best')
+
+        def prog(h):
+            return f'best[height<={h}][ext=mp4]/best[height<={h}]/best'
+
+        heights = {'Vídeo 1080p': 1080, 'Vídeo 720p': 720, 'Vídeo 480p': 480}
         if self.ffmpeg:
             opts['ffmpeg_location'] = self.ffmpeg
             opts['merge_output_format'] = 'mp4'
-            if fmt == 'Melhor qualidade (vídeo)':
+            if fmt in heights:
+                opts['format'] = vid(heights[fmt])
+            elif fmt.startswith('Melhor'):
                 opts['format'] = 'bestvideo+bestaudio/best'
-            elif fmt == 'Vídeo 720p':
-                opts['format'] = 'bestvideo[height<=720]+bestaudio/best[height<=720]/best'
-            elif fmt == 'Vídeo 480p':
-                opts['format'] = 'bestvideo[height<=480]+bestaudio/best[height<=480]/best'
             elif fmt == 'Áudio (M4A)':
                 opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
                 opts['postprocessors'] = [{
@@ -307,12 +356,10 @@ class MainLayout(BoxLayout):
                     'preferredquality': '192'}]
         else:
             # Sem FFmpeg: só formatos que já vêm prontos.
-            if fmt == 'Melhor qualidade (vídeo)':
+            if fmt in heights:
+                opts['format'] = prog(heights[fmt])
+            elif fmt.startswith('Melhor'):
                 opts['format'] = 'best[ext=mp4]/best'
-            elif fmt == 'Vídeo 720p':
-                opts['format'] = 'best[height<=720][ext=mp4]/best[height<=720]/best'
-            elif fmt == 'Vídeo 480p':
-                opts['format'] = 'best[height<=480][ext=mp4]/best[height<=480]/best'
             else:
                 opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
 
@@ -334,13 +381,24 @@ class MainLayout(BoxLayout):
             self.set_status('Finalizando...')
 
     def _download_worker(self, url):
+        clients = [None, ['android_vr'], ['mweb']]
         try:
-            opts = self._build_opts()
             self.log(f'▶ URL: {url}')
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                self.log(f'🎬 {info.get("title", "Desconhecido")}')
-                ydl.download([url])
+            for i, client in enumerate(clients):
+                try:
+                    opts = self._build_opts(client)
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(url, download=False)
+                        self.log(f'🎬 {info.get("title", "Desconhecido")}')
+                        ydl.download([url])
+                    break
+                except yt_dlp.utils.DownloadError as e:
+                    msg = str(e)
+                    if i < len(clients) - 1 and ('403' in msg or 'Forbidden' in msg):
+                        self.log(f'↻ Erro 403, tentando outro método ({i + 2}/{len(clients)})...')
+                        self.set_status('Tentando outro método...')
+                        continue
+                    raise
             Clock.schedule_once(lambda dt: self._on_success())
         except BaseException as e:
             tb = traceback.format_exc()[-500:]
