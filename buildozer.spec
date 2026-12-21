@@ -13,11 +13,11 @@ android.permissions = INTERNET,WRITE_EXTERNAL_STORAGE,READ_EXTERNAL_STORAGE,FORE
 android.api = 33
 android.minapi = 24
 android.ndk = 25b
-android.archs = arm64-v8a
+android.archs = armeabi-v7a
 android.accept_sdk_license = True
 android.allow_backup = True
 # FFmpeg estático (renomeado libffmpeg.so) executado a partir de nativeLibraryDir
-android.add_libs_arm64_v8a = libs/arm64-v8a/libffmpeg.so
+android.add_libs_armeabi_v7a = libs/armeabi-v7a/libffmpeg.so
 
 p4a.branch = v2024.01.21
 
