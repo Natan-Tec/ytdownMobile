@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -107,3 +110,15 @@ jobs:
         with:
           name: YouTubeDownloader-apk
           path: bin/*.apk
+
+      - name: Publicar pré-release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0-pre.${{ github.run_number }}"
+          cp bin/*.apk YouTubeDownloader-armeabi-v7a.apk
+          gh release create "$TAG" YouTubeDownloader-armeabi-v7a.apk \
+            --prerelease --target "${{ github.sha }}" \
+            --title "YouTube Downloader $TAG (pré-release)" \
+            --notes "APK para Android 32 bits (armeabi-v7a), com FFmpeg e QuickJS embutidos. Vídeo até 1080p, áudio M4A/MP3."
