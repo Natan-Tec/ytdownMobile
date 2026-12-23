@@ -141,7 +141,6 @@ class MainLayout(BoxLayout):
             text='Vídeo 1080p',
             values=[
                 'Vídeo 1080p',
-                'Melhor qualidade (até 4K)',
                 'Vídeo 720p',
                 'Vídeo 480p',
                 'Áudio (M4A)',
@@ -312,7 +311,8 @@ class MainLayout(BoxLayout):
         outdir = self.get_output_dir()
 
         opts = {
-            'outtmpl': os.path.join(outdir, '%(title)s.%(ext)s'),
+            'outtmpl': os.path.join(outdir, '%(title).150B.%(ext)s'),
+            'overwrites': True,
             'progress_hooks': [self._progress_hook],
             'logger': YDLLogger(self.log),
             'no_warnings': False,
@@ -338,13 +338,14 @@ class MainLayout(BoxLayout):
             return f'best[height<={h}][ext=mp4]/best[height<={h}]/best'
 
         heights = {'Vídeo 1080p': 1080, 'Vídeo 720p': 720, 'Vídeo 480p': 480}
+        if fmt in heights:
+            opts['outtmpl'] = os.path.join(
+                outdir, '%(title).150B [%(height)sp].%(ext)s')
         if self.ffmpeg:
             opts['ffmpeg_location'] = self.ffmpeg
             opts['merge_output_format'] = 'mp4'
             if fmt in heights:
                 opts['format'] = vid(heights[fmt])
-            elif fmt.startswith('Melhor'):
-                opts['format'] = 'bestvideo+bestaudio/best'
             elif fmt == 'Áudio (M4A)':
                 opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
                 opts['postprocessors'] = [{
@@ -358,8 +359,6 @@ class MainLayout(BoxLayout):
             # Sem FFmpeg: só formatos que já vêm prontos.
             if fmt in heights:
                 opts['format'] = prog(heights[fmt])
-            elif fmt.startswith('Melhor'):
-                opts['format'] = 'best[ext=mp4]/best'
             else:
                 opts['format'] = 'bestaudio[ext=m4a]/bestaudio/best'
 
